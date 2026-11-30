@@ -1,22 +1,31 @@
 # Provisions the MnMs Agent host stack (mnms-host, mnms-vaultd, mnms-agent-supervisor,
-# mnms-haproxy-adapter) on a fresh Linux VM from Windows, via OpenSSH (not Posh-SSH/password auth).
+# mnms-haproxy-adapter, the socket bridge) on a fresh Linux VM from Windows, via OpenSSH (not
+# Posh-SSH/password auth).
 #
 # Usage: .\installmnmagent.ps1 -IpAddress <IP> -TrustBundle host-trust.json -MtlsKey mnms-mtls.key
 #                              -ManagersJson managers.json -ManagerCert manager.crt
 #                              [-MachineId <IP>] [-PgHost <host>] [-PgPort <port>]
-#                              [-SshUser root] [-KeyPath <path>]
+#                              [-SockbridgeBin <path>] [-SshUser root] [-KeyPath <path>]
 #
 #   -ManagersJson  the manager pool (`mnm pool show manager`) the Agent finds its Managers in
 #   -ManagerCert   the Manager's exported QUIC certificate the Agent pins
 #   -PgHost/-PgPort  the Postgres cluster for tenant service databases (MNMS_PG_HOST / MNMS_PG_PORT
 #                  of install-agent.sh; default: the local socket, 5432)
+#   -SockbridgeBin a static mnms-sockbridge (mnms-host, +crt-static) installed as the socket bridge
+#                  (MNMS_SOCKBRIDGE_BIN of install-agent.sh), so TCP-only services (targetPort) can
+#                  publish. Default: built static from the sibling mnms-host for
+#                  x86_64-unknown-linux-gnu; if that fails, the install goes on without the bridge
+#                  and says so.
 #
 # Checked before anything is built or installed (ADR-0027 §2b, §2c):
 #   - the host trust bundle, against the MnMs root key hardcoded in verify-host-trust.sh;
 #   - the host's shared mTLS certificate hardcoded below: issued by the hardcoded Host CA, still
-#     valid, and -MtlsKey is its private key (the key is never in this script).
-# Windows rarely has openssl, so both checks run on the target machine, in a directory only the
-# SSH user can read; if either fails, nothing is installed.
+#     valid, and -MtlsKey is its private key (the key is never in this script);
+#   - -ManagersJson: integer generation >= 1, at least one slot, and at least one slot with an
+#     address (checked here, as installmnmagent.sh does);
+#   - -ManagerCert: a valid, unexpired certificate (openssl x509 -checkend 0, as installmnmagent.sh).
+# Windows rarely has openssl, so the trust bundle and certificate checks run on the target machine,
+# in a directory only the SSH user can read; if any fails, nothing is installed.
 #
 # Auth is SSH key-based. No password is accepted as a parameter (visible in shell
 # history / process listings) — configure an SSH key or agent identity first.
@@ -35,6 +44,7 @@ param(
     [string]$MachineId = "",
     [string]$PgHost = "",
     [string]$PgPort = "",
+    [string]$SockbridgeBin = "",
     [string]$SshUser = "root",
     [string]$KeyPath = ""
 )
@@ -53,8 +63,21 @@ if (-not (Test-Path $MtlsKey)) { throw "-MtlsKey $MtlsKey does not exist" }
 # Where the Agent finds its Managers and the certificate it pins (field test F19).
 if (-not (Test-Path $ManagersJson)) { throw "-ManagersJson $ManagersJson does not exist" }
 if (-not (Test-Path $ManagerCert)) { throw "-ManagerCert $ManagerCert does not exist" }
-$membership = Get-Content -Raw $ManagersJson | ConvertFrom-Json
-if (-not $membership.generation -or -not $membership.slots) { throw "-ManagersJson is not a manager membership document (generation, slots)" }
+# The same checks as installmnmagent.sh: an integer generation >= 1, at least one slot, and at least
+# one slot with an address.
+try {
+    $membership = Get-Content -Raw $ManagersJson | ConvertFrom-Json
+    $gen = $membership.generation
+    if (-not ($gen -is [int] -or $gen -is [long]) -or $gen -lt 1) { throw "generation must be an integer >= 1" }
+    $slots = @($membership.slots | Where-Object { $null -ne $_ })
+    if ($slots.Count -eq 0) { throw "no slots" }
+    $live = @($slots | Where-Object { $_.endpoint -and ($_.endpoint.ipv4 -or $_.endpoint.ipv6 -or $_.endpoint.hostname) })
+    if ($live.Count -eq 0) { throw "no slot has an address" }
+} catch {
+    throw "-ManagersJson $ManagersJson is not a manager membership document ($($_.Exception.Message))"
+}
+Write-Host "managers: generation $gen, $($live.Count) reachable of $($slots.Count) slot(s)"
+if ($SockbridgeBin -and -not (Test-Path -PathType Leaf $SockbridgeBin)) { throw "-SockbridgeBin $SockbridgeBin does not exist" }
 # These values end up in remote command lines: allow only an IP address and a plain file name.
 if ($MachineId -notmatch '^[0-9A-Fa-f.:]+$') { throw "-MachineId must be an IP address" }
 if ($PgHost -notmatch '^[A-Za-z0-9._/:-]*$') { throw "-PgHost may only contain letters, digits, '.', '_', '/', ':' and '-'" }
@@ -88,7 +111,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "SSH connection failed" }
 
     # The checks come first: nothing is built or installed for a host MnMs has not licensed.
-    Write-Host "Verifying the host trust bundle and the mTLS certificate on $IpAddress..."
+    Write-Host "Verifying the host trust bundle, the mTLS certificate and the Manager certificate on $IpAddress..."
     Set-Content -NoNewline -Path (Join-Path $stage "host-ca.crt") -Value ($HostCaCertPem + "`n")
     Set-Content -NoNewline -Path (Join-Path $stage "mnms-mtls.crt") -Value ($MtlsCertPem + "`n")
     & scp @sshArgs $Verifier $TrustBundle (Join-Path $stage "host-ca.crt") (Join-Path $stage "mnms-mtls.crt") "${target}:$R/"
@@ -111,6 +134,8 @@ openssl x509 -in "$R/mnms-mtls.crt" -noout -checkend 0 >/dev/null \
 [ "$(openssl pkey -in "$R/mnms-mtls.key" -pubout 2>/dev/null)" = "$(openssl x509 -in "$R/mnms-mtls.crt" -noout -pubkey)" ] \
   || { echo "ERROR: -MtlsKey is not the private key of the hardcoded mTLS certificate" >&2; exit 1; }
 echo "mTLS certificate verified: $(openssl x509 -in "$R/mnms-mtls.crt" -noout -subject)"
+openssl x509 -in "$R/manager.crt" -noout -checkend 0 >/dev/null 2>&1 \
+  || { echo "ERROR: -ManagerCert is not a valid, unexpired certificate" >&2; exit 1; }
 '@
     $checks | & ssh @sshArgs $target "bash -s -- '$R' '$trustName'"
     if ($LASTEXITCODE -ne 0) { throw "a check failed (see above); nothing was installed" }
@@ -129,6 +154,25 @@ echo "mTLS certificate verified: $(openssl x509 -in "$R/mnms-mtls.crt" -noout -s
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed (mnms-agent)" }
     } finally {
         Pop-Location
+    }
+    # The socket bridge runs from its own rootfs with no libc, so it must be static (mnms-host docs/SETUP.md).
+    $sockbridgeWarn = "no socket bridge: services that only listen on TCP (targetPort) will NOT publish on $IpAddress. Re-run with -SockbridgeBin <static mnms-sockbridge>, or run mnms-scripts/install-sockbridge.sh there."
+    if (-not $SockbridgeBin) {
+        Write-Host "Building the static mnms-sockbridge (x86_64-unknown-linux-gnu, +crt-static)..."
+        $oldRustflags = $env:RUSTFLAGS
+        Push-Location $HostDir
+        try {
+            $env:RUSTFLAGS = "-C target-feature=+crt-static"
+            cargo build --release --bin mnms-sockbridge --target x86_64-unknown-linux-gnu
+            if ($LASTEXITCODE -eq 0) {
+                $SockbridgeBin = Join-Path $HostDir "target\x86_64-unknown-linux-gnu\release\mnms-sockbridge"
+            } else {
+                Write-Warning $sockbridgeWarn
+            }
+        } finally {
+            $env:RUSTFLAGS = $oldRustflags
+            Pop-Location
+        }
     }
 
     # install-agent.sh installs the provisioning scripts mnms-host runs (tenant users, service
@@ -157,13 +201,19 @@ echo "mTLS certificate verified: $(openssl x509 -in "$R/mnms-mtls.crt" -noout -s
     )
     & scp @sshArgs $files "${target}:$R/"
     if ($LASTEXITCODE -ne 0) { throw "scp failed" }
+    $sockbridgeRemote = ""
+    if ($SockbridgeBin) {
+        & scp @sshArgs $SockbridgeBin "${target}:$R/mnms-sockbridge"
+        if ($LASTEXITCODE -ne 0) { throw "scp failed" }
+        $sockbridgeRemote = "$R/mnms-sockbridge"
+    }
 
     Write-Host "Installing on $IpAddress..."
-    # The machine id, bundle name and Postgres settings are passed as arguments, never pasted into
-    # the script text.
+    # The machine id, bundle name, Postgres settings and socket bridge path are passed as arguments,
+    # never pasted into the script text.
     $remoteScript = @'
 set -euo pipefail
-R="$1" MACHINE_ID="$2" TRUST_NAME="$3" PG_HOST="$4" PG_PORT="$5"
+R="$1" MACHINE_ID="$2" TRUST_NAME="$3" PG_HOST="$4" PG_PORT="$5" SOCKBRIDGE="$6"
 sudo mkdir -p /usr/local/bin
 sudo install -d -m 0755 /mnm/identity
 sudo install -m 0644 -o root -g root "$R/manager.crt" /mnm/identity/manager.crt
@@ -173,10 +223,12 @@ mkdir -p "$R/mnms-scripts" "$R/mnms-host-files" "$R/mnms-deploy-units"
 tar xzf "$R/mnms-scripts.tgz" -C "$R/mnms-scripts"
 tar xzf "$R/mnms-host-files.tgz" -C "$R/mnms-host-files"
 tar xzf "$R/mnms-deploy-units.tgz" -C "$R/mnms-deploy-units"
+# Empty: install-agent.sh skips the socket bridge and says so. scp from Windows drops the exec bit.
+[ -z "$SOCKBRIDGE" ] || chmod 0755 "$SOCKBRIDGE"
 sudo MNMS_HOST_BIN="$R/mnms-host" MNMS_HOST_TRUST_BUNDLE="$R/$TRUST_NAME" MNMS_MACHINE_ID="$MACHINE_ID" \
   MNMS_HOST_UNITS_DIR="$R/mnms-host-files/systemd" MNMS_HOST_POLKIT_DIR="$R/mnms-host-files/polkit" \
   MNMS_DEPLOY_UNITS_DIR="$R/mnms-deploy-units/systemd" MNMS_PG_HOST="$PG_HOST" MNMS_PG_PORT="$PG_PORT" \
-  bash "$R/mnms-scripts/install-agent.sh"
+  MNMS_SOCKBRIDGE_BIN="$SOCKBRIDGE" bash "$R/mnms-scripts/install-agent.sh"
 
 # The host's mTLS material: certificates public, the key root-only; HAProxy reads the combined PEM.
 sudo install -d -m 0755 -o root -g root /etc/mnms/pki
@@ -189,7 +241,7 @@ sudo chgrp "$GRP" /etc/mnms/pki/mnms-mtls.pem && sudo chmod 0640 /etc/mnms/pki/m
 # The adapter reads the mTLS files at start: restart it so the platform entrance (9443) comes up.
 sudo systemctl restart mnms-haproxy-adapter.service
 '@
-    $remoteScript | & ssh @sshArgs $target "bash -s -- '$R' '$MachineId' '$trustName' '$PgHost' '$PgPort'"
+    $remoteScript | & ssh @sshArgs $target "bash -s -- '$R' '$MachineId' '$trustName' '$PgHost' '$PgPort' '$sockbridgeRemote'"
     if ($LASTEXITCODE -ne 0) { throw "remote install failed" }
 } finally {
     Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
@@ -197,6 +249,7 @@ sudo systemctl restart mnms-haproxy-adapter.service
 }
 
 Write-Host "Agent host stack installed on $IpAddress; the platform mTLS entrance is port 9443 (mnms-haproxy-adapter)."
+if (-not $SockbridgeBin) { Write-Warning $sockbridgeWarn }
 Write-Host "The vault master key is in /etc/mnms/vaultd.env on ${IpAddress}: back it up, the vault cannot be read without it."
 Write-Host "Note: mnms-agent-supervisor.service (from mnms-deploy) expects a Podman OCI image"
 Write-Host "(MNMS_RUNTIME_IMAGE) by default. For a bare VM without a registry yet, set"

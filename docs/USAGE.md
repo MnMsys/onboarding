@@ -82,7 +82,8 @@ the same chain again when it starts on the machine.
 ```bash
 ./installmnmagent.sh <ip> --trust host-trust.json --mtls-key pki/mnms-mtls.key \
     --managers-json managers.json --manager-cert manager.crt \
-    [--machine-id <ip>] [--pg-host <host>] [--pg-port <port>] [--user root] [--key ~/.ssh/id_ed25519]
+    [--machine-id <ip>] [--pg-host <host>] [--pg-port <port>] [--sockbridge <path>] \
+    [--user root] [--key ~/.ssh/id_ed25519]
 ```
 
 | Argument | Required | Default | Meaning |
@@ -95,6 +96,7 @@ the same chain again when it starts on the machine.
 | `--machine-id IP` | no | `<ip>` | The machine's IP as the Manager sees it (`MNMS_HOST_MACHINE_ID` on the machine). Must be an IP address |
 | `--pg-host HOST` | no | local socket (`/var/run/postgresql`) | Postgres cluster for tenant service databases (`MNMS_PG_HOST` of `install-agent.sh`) |
 | `--pg-port PORT` | no | `5432` | Its port (`MNMS_PG_PORT`) |
+| `--sockbridge PATH` | no | static build from mnms-host | A static `mnms-sockbridge` (mnms-host, `+crt-static`), installed as the socket bridge so services that only listen on TCP (`targetPort`) can publish (`MNMS_SOCKBRIDGE_BIN` of `install-agent.sh`). Without it the script builds one (`RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --bin mnms-sockbridge --target x86_64-unknown-linux-gnu` in mnms-host); if that build fails it goes on without the bridge and prints a warning that `targetPort` services will not publish |
 | `--user USER` | no | `root` | SSH user |
 | `--key PATH` | no | ssh-agent / default identity | SSH private key |
 
@@ -106,14 +108,17 @@ What it does, in order (it stops at the first failure):
 3. Checks `managers.json` and `manager.crt`.
 4. Checks the sibling checkouts, then runs `cargo build --release` in mnms-host and
    `cargo build --release -p mnms-agent-supervisor -p mnms-agent-runtime -p mnms-vaultd -p mnms-haproxy-adapter`
-   in mnms-agent.
+   in mnms-agent, then the static `mnms-sockbridge` unless `--sockbridge` is given (a failed build
+   leaves the bridge out, with a warning).
 5. Tests SSH, packs `mnms-scripts` (without `.git`, `lab`, `tests`, `docs`), mnms-host's
    `systemd/` and `polkit/`, and mnms-deploy's `systemd/`, and copies everything to `/tmp` on the
-   target.
+   target (the bridge as `/tmp/mnms-sockbridge`).
 6. On the target: installs `managers.json` and `manager.crt` to `/mnm/identity/`, the four Agent
    binaries to `/usr/local/bin/`, then runs `install-agent.sh` with `MNMS_HOST_BIN`,
    `MNMS_HOST_TRUST_BUNDLE`, `MNMS_MACHINE_ID`, `MNMS_HOST_UNITS_DIR`, `MNMS_HOST_POLKIT_DIR`,
-   `MNMS_DEPLOY_UNITS_DIR`, `MNMS_PG_HOST` and `MNMS_PG_PORT` set. It installs and enables mnms-host,
+   `MNMS_DEPLOY_UNITS_DIR`, `MNMS_PG_HOST`, `MNMS_PG_PORT` and `MNMS_SOCKBRIDGE_BIN` (empty without a
+   bridge) set. It lays out the socket bridge rootfs (`/usr/libexec/mnms/sockbridge-rootfs`,
+   `install-sockbridge.sh`), installs and enables mnms-host,
    mnms-vaultd, mnms-haproxy-adapter and the supervisor, and creates the vault master key
    `/etc/mnms/vaultd.env` if it does not exist.
 7. Installs `/etc/mnms/pki/host-ca.crt`, `mnms-mtls.crt` (0644), `mnms-mtls.key` (0600 root) and
@@ -128,7 +133,8 @@ key. **Back up `/etc/mnms/vaultd.env`**: without it the vault's secrets cannot b
 ```powershell
 .\installmnmagent.ps1 -IpAddress <ip> -TrustBundle host-trust.json -MtlsKey pki\mnms-mtls.key `
     -ManagersJson managers.json -ManagerCert manager.crt `
-    [-MachineId <ip>] [-PgHost <host>] [-PgPort <port>] [-SshUser root] [-KeyPath ~\.ssh\id_ed25519]
+    [-MachineId <ip>] [-PgHost <host>] [-PgPort <port>] [-SockbridgeBin <path>] `
+    [-SshUser root] [-KeyPath ~\.ssh\id_ed25519]
 ```
 
 | Parameter | Required | Default | Meaning |
@@ -136,17 +142,34 @@ key. **Back up `/etc/mnms/vaultd.env`**: without it the vault's secrets cannot b
 | `-IpAddress` | yes | | Target machine address |
 | `-TrustBundle` | yes | | Host trust bundle. The file name may contain only letters, digits, `.`, `_`, `-` |
 | `-MtlsKey` | yes | | Private key of the shared mTLS certificate |
-| `-ManagersJson` | yes | | Manager pool document (must have `generation` and `slots`) |
-| `-ManagerCert` | yes | | The Manager's QUIC certificate |
+| `-ManagersJson` | yes | | Manager pool document; same checks as `--managers-json` (integer `generation >= 1`, at least one slot with an address) |
+| `-ManagerCert` | yes | | The Manager's QUIC certificate; must be valid and unexpired (checked on the target) |
 | `-MachineId` | no | `-IpAddress` | Must be an IP address |
 | `-PgHost` | no | local socket | Same as `--pg-host`; letters, digits, `.`, `_`, `/`, `:`, `-` only |
 | `-PgPort` | no | `5432` | Same as `--pg-port` |
+| `-SockbridgeBin` | no | static build from mnms-host | Same as `--sockbridge`. A Windows workstation usually cannot build the static Linux binary, so pass one built on Linux; without it the install goes on without the bridge and warns |
 | `-SshUser` | no | `root` | SSH user |
 | `-KeyPath` | no | ssh-agent / default identity | SSH private key |
 
 It does the same as the bash script, with one difference: Windows rarely has OpenSSL, so it first
 creates `/tmp/mnms-onboard` (0700) on the target and runs `verify-host-trust.sh` and the certificate
-checks **there**, before building anything. The directory is removed at the end, also on failure.
+checks (mTLS certificate and key, `manager.crt`) **there**, before building anything. The
+`managers.json` check runs locally in PowerShell. The directory is removed at the end, also on failure.
+
+## Removing the Agent stack
+
+Not part of this repo: `mnms-scripts/uninstall-agent.sh`, run as root on the machine, removes what
+the install put there (units, including the hand-installed `mnms-vault-bpf`, binaries, scripts, `/mnm/identity`, `/etc/mnms/vaultd.env` and
+`/etc/mnms/pki`, the `mnms-agent` user). Without `--yes` it only prints what it would do; it refuses
+while the machine hosts tenants, and it archives the vault key, machine key and mTLS key to
+`/root/mnms-agent-uninstall-<time>.tgz` unless `--no-backup`:
+
+```bash
+ssh root@<ip> 'bash -s -- --yes' < ../mnms-scripts/uninstall-agent.sh
+```
+
+A reinstall makes a new machine key, which the Manager refuses until the old pin is cleared:
+`mnm machine key-reset -m <ip>`.
 
 ## Examples
 

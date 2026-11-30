@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Provisions the MnMs Agent host stack (mnms-host, mnms-vaultd, mnms-agent-supervisor,
-# mnms-haproxy-adapter) on a fresh Linux VM. First verifies the host trust bundle against the MnMs
-# root key hardcoded in verify-host-trust.sh (ADR-0027 §2b) and stops if it does not verify. Then
-# builds release binaries from the sibling mnms-host and mnms-agent checkouts, copies them, the
-# bundle, the mnms-scripts set (install-agent.sh and the provisioning scripts mnms-host runs) and the
+# mnms-haproxy-adapter, the socket bridge) on a fresh Linux VM. First verifies the host trust bundle
+# against the MnMs root key hardcoded in verify-host-trust.sh (ADR-0027 §2b) and stops if it does
+# not verify. Then builds release binaries (and the static mnms-sockbridge, unless --sockbridge
+# gives one) from the sibling mnms-host and mnms-agent checkouts, copies them, the bundle, the mnms-scripts set (install-agent.sh and the provisioning scripts mnms-host runs) and the
 # mnms-deploy systemd units to the target host, and runs the installer there.
 #
 # The host's mTLS material (ADR-0027 §2c, lead 2026-10-26) is installed under /etc/mnms/pki, where
@@ -24,7 +24,7 @@ usage() {
 Usage: installmnmagent.sh <ip> --trust host-trust.json --mtls-key mnms-mtls.key
                           --managers-json managers.json --manager-cert manager.crt
                           [--machine-id IP] [--pg-host HOST] [--pg-port PORT]
-                          [--user USER] [--key PATH]
+                          [--sockbridge PATH] [--user USER] [--key PATH]
 
   <ip>          Target VM address.
   --trust PATH  The host trust bundle (`mnm host trust-bundle`): the host's MnMs license and its
@@ -40,6 +40,11 @@ Usage: installmnmagent.sh <ip> --trust host-trust.json --mtls-key mnms-mtls.key
   --machine-id  The machine's IP as the Manager sees it (default: <ip>).
   --pg-host HOST, --pg-port PORT  The Postgres cluster tenant service databases go into
                 (MNMS_PG_HOST / MNMS_PG_PORT of install-agent.sh; default: the local socket, 5432).
+  --sockbridge PATH  A static mnms-sockbridge (mnms-host, built with +crt-static) to install as the
+                socket bridge (MNMS_SOCKBRIDGE_BIN of install-agent.sh), so services that only
+                listen on TCP (`targetPort`) can publish. Default: built static from the sibling
+                mnms-host for x86_64-unknown-linux-gnu; if that build fails, the install goes on
+                without the bridge and says so.
   --user USER   SSH user (default: root).
   --key PATH    SSH private key. If omitted, falls back to your ssh-agent /
                 default identity — you will be prompted interactively if
@@ -59,6 +64,7 @@ MANAGER_CERT=""
 MACHINE_ID="$IP"
 PG_HOST=""
 PG_PORT=""
+SOCKBRIDGE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --trust) TRUST="${2:?}"; shift 2 ;;
@@ -68,6 +74,7 @@ while [[ $# -gt 0 ]]; do
     --machine-id) MACHINE_ID="${2:?}"; shift 2 ;;
     --pg-host) PG_HOST="${2:?}"; shift 2 ;;
     --pg-port) PG_PORT="${2:?}"; shift 2 ;;
+    --sockbridge) SOCKBRIDGE="${2:?}"; shift 2 ;;
     --key) KEY="${2:?}"; shift 2 ;;
     --user) SSH_USER="${2:?}"; shift 2 ;;
     *) usage ;;
@@ -134,6 +141,9 @@ openssl x509 -in "$MANAGER_CERT" -noout -checkend 0 >/dev/null 2>&1 \
   || { echo "ERROR: $MANAGER_CERT is not a valid, unexpired certificate" >&2; exit 1; }
 cp "$MANAGERS_JSON" "$STAGE/managers.json"; cp "$MANAGER_CERT" "$STAGE/manager.crt"
 
+[[ -z "$SOCKBRIDGE" || ( -f "$SOCKBRIDGE" && -x "$SOCKBRIDGE" ) ]] \
+  || { echo "ERROR: --sockbridge $SOCKBRIDGE is not an executable file" >&2; exit 1; }
+
 for d in "$AGENT_DIR" "$HOST_DIR" "$SCRIPTS_DIR" "$DEPLOY_DIR"; do
   [[ -d "$d" ]] || { echo "ERROR: expected sibling checkout at $d (run from a MnMs workspace checkout, next to mnms-agent, mnms-host, mnms-scripts and mnms-deploy)" >&2; exit 1; }
 done
@@ -141,6 +151,17 @@ done
 echo "Building release binaries (mnms-host, mnms-vaultd, mnms-agent-supervisor, mnms-agent-runtime, mnms-haproxy-adapter)..."
 ( cd "$HOST_DIR" && cargo build --release )
 ( cd "$AGENT_DIR" && cargo build --release -p mnms-agent-supervisor -p mnms-agent-runtime -p mnms-vaultd -p mnms-haproxy-adapter )
+# The socket bridge runs from its own rootfs with no libc, so it must be static (mnms-host docs/SETUP.md).
+SOCKBRIDGE_WARN="WARNING: no socket bridge: services that only listen on TCP (targetPort) will NOT publish on $IP. Re-run with --sockbridge <static mnms-sockbridge>, or run mnms-scripts/install-sockbridge.sh there."
+if [[ -z "$SOCKBRIDGE" ]]; then
+  echo "Building the static mnms-sockbridge (x86_64-unknown-linux-gnu, +crt-static)..."
+  if ( cd "$HOST_DIR" && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --bin mnms-sockbridge \
+         --target x86_64-unknown-linux-gnu ); then
+    SOCKBRIDGE="$HOST_DIR/target/x86_64-unknown-linux-gnu/release/mnms-sockbridge"
+  else
+    echo "$SOCKBRIDGE_WARN" >&2
+  fi
+fi
 
 echo "Testing SSH connection to $IP..."
 ssh "${SSH_OPTS[@]}" "${SSH_USER}@${IP}" "echo SSH connection successful"
@@ -168,14 +189,19 @@ scp "${SSH_OPTS[@]}" \
   "$STAGE/managers.json" "$STAGE/manager.crt" \
   "$TRUST" \
   "${SSH_USER}@${IP}:/tmp/"
+SOCKBRIDGE_REMOTE=""
+if [[ -n "$SOCKBRIDGE" ]]; then
+  scp "${SSH_OPTS[@]}" "$SOCKBRIDGE" "${SSH_USER}@${IP}:/tmp/mnms-sockbridge"
+  SOCKBRIDGE_REMOTE=/tmp/mnms-sockbridge
+fi
 TRUST_NAME="$(basename "$TRUST")"
 
 echo "Installing on $IP..."
-# The machine id, bundle name and Postgres settings are passed as arguments, never interpolated
-# into the script text; quoted, so an empty one keeps its place.
-ssh "${SSH_OPTS[@]}" "${SSH_USER}@${IP}" bash -s -- "$(printf '%q ' "$MACHINE_ID" "$TRUST_NAME" "$PG_HOST" "$PG_PORT")" <<'REMOTE'
+# The machine id, bundle name, Postgres settings and socket bridge path are passed as arguments,
+# never interpolated into the script text; quoted, so an empty one keeps its place.
+ssh "${SSH_OPTS[@]}" "${SSH_USER}@${IP}" bash -s -- "$(printf '%q ' "$MACHINE_ID" "$TRUST_NAME" "$PG_HOST" "$PG_PORT" "$SOCKBRIDGE_REMOTE")" <<'REMOTE'
 set -euo pipefail
-MACHINE_ID="$1" TRUST_NAME="$2" PG_HOST="$3" PG_PORT="$4"
+MACHINE_ID="$1" TRUST_NAME="$2" PG_HOST="$3" PG_PORT="$4" SOCKBRIDGE="$5"
 sudo mkdir -p /usr/local/bin
 # Where the Agent finds its Managers, before the installer decides whether to enable the supervisor.
 sudo install -d -m 0755 /mnm/identity
@@ -188,13 +214,15 @@ mkdir -p /tmp/mnms-scripts /tmp/mnms-host-files /tmp/mnms-deploy-units
 tar xzf /tmp/mnms-scripts.tgz -C /tmp/mnms-scripts
 tar xzf /tmp/mnms-host-files.tgz -C /tmp/mnms-host-files
 tar xzf /tmp/mnms-deploy-units.tgz -C /tmp/mnms-deploy-units
+# Empty: install-agent.sh skips the socket bridge and says so.
+[[ -z "$SOCKBRIDGE" ]] || chmod 0755 "$SOCKBRIDGE"
 sudo MNMS_HOST_BIN=/tmp/mnms-host MNMS_HOST_TRUST_BUNDLE="/tmp/$TRUST_NAME" MNMS_MACHINE_ID="$MACHINE_ID" \
   MNMS_HOST_UNITS_DIR=/tmp/mnms-host-files/systemd MNMS_HOST_POLKIT_DIR=/tmp/mnms-host-files/polkit \
   MNMS_DEPLOY_UNITS_DIR=/tmp/mnms-deploy-units/systemd MNMS_PG_HOST="$PG_HOST" MNMS_PG_PORT="$PG_PORT" \
-  bash /tmp/mnms-scripts/install-agent.sh
+  MNMS_SOCKBRIDGE_BIN="$SOCKBRIDGE" bash /tmp/mnms-scripts/install-agent.sh
 rm -rf /tmp/mnms-scripts /tmp/mnms-scripts.tgz /tmp/mnms-host-files /tmp/mnms-host-files.tgz
 rm -rf /tmp/mnms-deploy-units /tmp/mnms-deploy-units.tgz
-rm -f /tmp/mnms-host /tmp/mnms-vaultd /tmp/mnms-agent-supervisor /tmp/mnms-agent-runtime /tmp/mnms-haproxy-adapter "/tmp/$TRUST_NAME"
+rm -f /tmp/mnms-host /tmp/mnms-vaultd /tmp/mnms-agent-supervisor /tmp/mnms-agent-runtime /tmp/mnms-haproxy-adapter /tmp/mnms-sockbridge "/tmp/$TRUST_NAME"
 
 # The host's mTLS material: certificates public, the key root-only; HAProxy reads the combined PEM.
 sudo install -d -m 0755 -o root -g root /etc/mnms/pki
@@ -210,6 +238,7 @@ sudo systemctl restart mnms-haproxy-adapter.service
 REMOTE
 
 echo "Agent host stack installed on $IP; the platform mTLS entrance is port 9443 (mnms-haproxy-adapter)."
+[[ -n "$SOCKBRIDGE" ]] || echo "$SOCKBRIDGE_WARN" >&2
 echo "The vault master key is in /etc/mnms/vaultd.env on $IP: back it up, the vault cannot be read without it."
 echo "Note: mnms-agent-supervisor.service (from mnms-deploy) expects a Podman OCI image"
 echo "(MNMS_RUNTIME_IMAGE) by default. For a bare VM without a registry yet, set"

@@ -8,7 +8,7 @@
 #   2. mnm-operator.sh install --bundle <dir from DevOps>
 #        DevOps sends back a bundle: your certificate, the host's CA certificate, the gateway URL
 #        and (Linux/WSL) the mnm binary. This installs mnm, adds the host (`mnm host add`, verified
-#        against the MnMs root), selects your tenant and checks `mnm health`.
+#        against the MnMs root), selects your tenant and runs `mnm doctor`.
 #
 #   mnm-operator.sh status       what is installed and whether the certificate is still valid
 #
@@ -107,7 +107,7 @@ cmd_install() {
 
   cat > "$ENV_FILE" <<EOF
 # mnm operator settings (written by mnm-operator.sh). The gateway, tenant and actor come from
-# ~/.config/mnm/hosts.json and session.toml (mnm host use / mnm me use).
+# ~/.config/mnm/hosts.json and session.toml (mnm host use / mnm use).
 case ":\$PATH:" in *":$BIN_DIR:"*) ;; *) export PATH="$BIN_DIR:\$PATH" ;; esac
 export MNMS_CA_CERT="$CERTS/host-ca.crt"
 export MNMS_CLIENT_CERT="$CERTS/$name.crt"
@@ -134,11 +134,11 @@ EOF
   echo "$added" | sed 's/^/  /'
   host="$("$MNM" host list 2>/dev/null | awk 'NR>1 || !/NAME/ {gsub(/\*/,""); print $1; exit}')"
   [ -n "$host" ] && "$MNM" host use "$host" >/dev/null 2>&1 || true
-  "$MNM" me use --tenant "$tenant" --actor-id "$name" >/dev/null 2>&1 || "$MNM" me use --tenant "$tenant" >/dev/null 2>&1 || true
+  "$MNM" --actor-id "$name" use "$tenant" >/dev/null 2>&1 || "$MNM" use "$tenant" >/dev/null 2>&1 || true
 
-  local health; health="$("$MNM" health 2>&1 || true)"
-  say "mnm health: $health"
-  [ "$health" = "ok" ] || die "health check failed: is your IP allowed on the gateway yet? (ask DevOps)"
+  local doctor rc=0; doctor="$("$MNM" doctor 2>&1)" || rc=$?
+  say "mnm doctor:"; printf '%s\n' "$doctor" | sed 's/^/  /'
+  [ "$rc" -eq 0 ] || die "mnm doctor found a problem (a FAIL line above); if the API does not answer, is your IP allowed on the gateway yet? (ask DevOps)"
   say ""
   say "Done. Open a new shell (or: . $ENV_FILE), then try:"
   say "  mnm whoami"

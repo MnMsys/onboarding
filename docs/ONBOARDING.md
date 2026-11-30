@@ -101,6 +101,13 @@ Example: pass a new setting through to `install-agent.sh`.
 - `mnms-agent-supervisor` is enabled only if `host-trust.json`, `managers.json` and `manager.crt`
   are present, which these scripts guarantee. It still needs the Agent runtime image, or
   `MNMS_RUNTIME_DEV_BINARY`.
+- The socket bridge (services that only listen on TCP, `target_port` in the manifest) needs a
+  static `mnms-sockbridge`: `--sockbridge` / `-SockbridgeBin`, or the scripts build one for
+  `x86_64-unknown-linux-gnu` with `+crt-static` (needs that Rust target and static glibc; Windows
+  usually cannot). If there is none, the install goes on without the bridge and warns; run
+  `mnms-scripts/install-sockbridge.sh` on the machine later, or re-run with the flag.
+- Removing the stack is `mnms-scripts/uninstall-agent.sh` on the machine (see
+  [USAGE.md](USAGE.md#removing-the-agent-stack)).
 
 ## Read first
 

@@ -27,7 +27,7 @@ The install scripts look for their sibling repos one level up and stop if any is
 | Tool | Used by | Notes |
 |---|---|---|
 | bash | all `.sh` scripts | |
-| Rust toolchain (`cargo`) | `installmnmagent.sh`, `.ps1` | Builds mnms-host and mnms-agent in release mode; versions as pinned by those repos |
+| Rust toolchain (`cargo`) | `installmnmagent.sh`, `.ps1` | Builds mnms-host and mnms-agent in release mode; versions as pinned by those repos. The static `mnms-sockbridge` also needs the `x86_64-unknown-linux-gnu` target and static glibc (`libc6-dev`); not needed with `--sockbridge` / `-SockbridgeBin` |
 | OpenSSL 3.x | `verify-host-trust.sh`, `make-host-mtls.sh`, `installmnmagent.sh` | Ed25519 verification needs `pkeyutl -rawin` (3.x) |
 | python3 | `verify-host-trust.sh`, `make-host-mtls.sh embed`, `installmnmagent.sh` | Runs with `-I`; standard library only |
 | OpenSSH client (`ssh`, `scp`) | install scripts | Key-based auth; see below |
@@ -60,7 +60,8 @@ and records the host key (`StrictHostKeyChecking=accept-new`).
   `install-agent.sh` stops without them. HAProxy is run by mnms-haproxy-adapter (the distribution's
   `haproxy.service` is not used); openssl makes the vault master key.
 - `loginctl`, for linger of rootless ops users (warning only if missing).
-- Rootless Podman, for the Agent runtime container and tenant workloads.
+- Rootless Podman and `catatonit` (the container init the supervisor's `podman run --init` uses),
+  for the Agent runtime container and tenant workloads: `install-agent.sh` stops without either.
 - PostgreSQL, for tenant service databases. By default the database scripts use the local socket on
   5432. Pass `--pg-host` / `--pg-port` (`-PgHost` / `-PgPort`) when the MnMs cluster is another one;
   they become `MNMS_PG_HOST` / `MNMS_PG_PORT` of `install-agent.sh`.
