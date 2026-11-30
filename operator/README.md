@@ -20,7 +20,7 @@ bash mnm-operator.sh request jane-doe
 ```
 
 It makes your private key in `~/.config/mnm/certs/` (it never leaves your machine) and prints a
-certificate request. Send DevOps the request **and the public IP you connect from**
+certificate request for your tenant (`--tenant <tenant>`; default `scomm`). Send DevOps the request **and the public IP you connect from**
 (`curl -s https://ifconfig.me`). Say what you need to do, so they can pick your role.
 
 **Step 2: install.** DevOps sends back a directory (no secrets in it): your certificate, the
@@ -80,7 +80,8 @@ From the build machine, where the Host CA lives (`~/mnms-keys/pki`):
     --mnm ~/mnms-release/mnms-cli/target/release/mnm      # optional, Linux/WSL binary
 ```
 
-It refuses a request whose subject is not exactly `CN=<name>,O=<tenant>`, a reserved name
+`--tenant` (default `scomm`) must match the request; `--out` sets the bundle directory. It refuses
+a request whose subject is not exactly `CN=<name>,O=<tenant>`, a reserved name
 (`platform-admin`, `root`, …) or a bad signature; issues a client-only certificate (30 days,
 `--days` up to 90); and writes `operator-bundle-<name>/` with a `SHA256SUMS`. Then, after deciding
 what the person may do:

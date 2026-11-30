@@ -60,7 +60,8 @@ and records the host key (`StrictHostKeyChecking=accept-new`).
   `install-agent.sh` stops without them. HAProxy is run by mnms-haproxy-adapter (the distribution's
   `haproxy.service` is not used); openssl makes the vault master key.
 - `loginctl`, for linger of rootless ops users (warning only if missing).
-- Rootless Podman, for the Agent runtime container and tenant workloads.
+- Rootless Podman and `catatonit` (the container init the supervisor's `podman run --init` uses),
+  for the Agent runtime container and tenant workloads: `install-agent.sh` stops without either.
 - PostgreSQL, for tenant service databases. By default the database scripts use the local socket on
   5432. Pass `--pg-host` / `--pg-port` (`-PgHost` / `-PgPort`) when the MnMs cluster is another one;
   they become `MNMS_PG_HOST` / `MNMS_PG_PORT` of `install-agent.sh`.

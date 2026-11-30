@@ -148,6 +148,21 @@ It does the same as the bash script, with one difference: Windows rarely has Ope
 creates `/tmp/mnms-onboard` (0700) on the target and runs `verify-host-trust.sh` and the certificate
 checks **there**, before building anything. The directory is removed at the end, also on failure.
 
+## Removing the Agent stack
+
+Not part of this repo: `mnms-scripts/uninstall-agent.sh`, run as root on the machine, removes what
+the install put there (units, binaries, scripts, `/mnm/identity`, `/etc/mnms/vaultd.env` and
+`/etc/mnms/pki`, the `mnms-agent` user). Without `--yes` it only prints what it would do; it refuses
+while the machine hosts tenants, and it archives the vault key, machine key and mTLS key to
+`/root/mnms-agent-uninstall-<time>.tgz` unless `--no-backup`:
+
+```bash
+ssh root@<ip> 'bash -s -- --yes' < ../mnms-scripts/uninstall-agent.sh
+```
+
+A reinstall makes a new machine key, which the Manager refuses until the old pin is cleared:
+`mnm machine key-reset -m <ip>`.
+
 ## Examples
 
 Onboard a machine whose Manager-facing address differs from the SSH address:
