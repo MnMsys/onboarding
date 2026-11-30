@@ -32,7 +32,7 @@ bash mnm-operator.sh install --bundle ./operator-bundle-jane-doe
 
 It checks the certificate is yours and valid, installs `mnm` as `~/.local/bin/mnm`, adds the
 host (`mnm host add`, whose document is verified against the MnMs root key), selects your tenant,
-adds one line to `~/.bashrc` / `~/.zshrc`, and runs `mnm health`.
+adds one line to `~/.bashrc` / `~/.zshrc`, and runs `mnm doctor`.
 
 Open a new shell, then:
 
@@ -40,9 +40,13 @@ Open a new shell, then:
 mnm whoami
 mnm authz effective                 # what you may do
 mnm service list
-mnm run container ps <machine-ip>
-mnm run container logs <machine-ip> <service> --lines 50
+mnm use <tenant>/<service>          # the service later commands act on
+mnm status                          # services, health, problems, certificates
+mnm container ps
+mnm logs -n 50                      # -f to follow live
 ```
+
+`mnm help` lists every command; `mnm help <topic>` explains context, exit codes, manifests and more.
 
 `bash mnm-operator.sh status` shows your setup and when your certificate expires (30 days by
 default). Before it expires, run step 1 again with the same name (your key is kept) and send the
@@ -52,17 +56,18 @@ new request.
 (`host add` with the configured CA and client certificate): older builds fetch the host document without the CA and client certificate
 and fail with "error sending request". The bundle's binary has it.
 
-**Not available yet:** `mnm logs follow`, `mnm shell` (live streams are not routed through the
-entrance yet) and `mnm ssh` (the SSH gateway is not deployed).
+**Not available yet:** `mnm ssh` (the SSH gateway is not deployed). `mnm logs -f` and `mnm shell`
+reach the Manager's relay through the same entrance, once the control plane runs an Agent whose
+entrance carries the relay (mnms-agent `f7a7f83`, 2026-11-20).
 
 **If something fails:**
 
 | Message | Meaning |
 |---|---|
-| `mnm health` times out | your IP is not allowed on the gateway yet: ask DevOps |
+| `mnm doctor` says the API does not answer | your IP is not allowed on the gateway yet: ask DevOps |
 | `alert certificate required` / `unknown ca` | `~/.config/mnm/env.sh` not loaded (new shell), or not the certificate from the bundle |
 | `certificate has expired` | ask for a new one (step 1 again) |
-| `denied: … roles that grant …` | your role does not include that action; the message names the roles that would |
+| `access denied: …` (exit 3) | your role does not include that action; the message names the roles that would and how to get one |
 | `Cannot find module` from `mnm` | an old Node.js `mnm-cli` from npm is on your PATH first; open a new shell, or `npm unlink -g mnm-cli` |
 
 ## For DevOps
@@ -81,7 +86,7 @@ It refuses a request whose subject is not exactly `CN=<name>,O=<tenant>`, a rese
 what the person may do:
 
 ```bash
-mnm authz assign jane-doe builtin/appops --tenant scomm        # role (see: mnm authz roles)
+mnm authz assignment create jane-doe builtin/appops --tenant scomm   # role (see: mnm authz role list)
 # on the control plane: their IP on the entrance, then save
 iptables -I INPUT 1 -s <ip>/32 -p tcp --dport 9443 -m comment --comment "MnMs entrance 9443: operator jane-doe" -j ACCEPT
 netfilter-persistent save
@@ -91,7 +96,7 @@ Common roles: `builtin/viewer` (read only), `builtin/appops` (see and restart se
 `builtin/tenant-admin`, `builtin/platform-owner` (everything; keep to a few people). Container root
 always needs `builtin/container-root` **and** an elevation approved by someone else.
 
-**Offboarding:** `mnm authz revoke <assignment>` (see `mnm authz assignments`), remove their
+**Offboarding:** `mnm authz assignment revoke <assignment>` (see `mnm authz assignment list`), remove their
 firewall rule; the certificate then expires by itself.
 
 The host document `mnm host add` reads is served by the API from `MNMS_API_HOST_DOCUMENT`
