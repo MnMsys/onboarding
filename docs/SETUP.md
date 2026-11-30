@@ -27,7 +27,7 @@ The install scripts look for their sibling repos one level up and stop if any is
 | Tool | Used by | Notes |
 |---|---|---|
 | bash | all `.sh` scripts | |
-| Rust toolchain (`cargo`) | `installmnmagent.sh`, `.ps1` | Builds mnms-host and mnms-agent in release mode; versions as pinned by those repos |
+| Rust toolchain (`cargo`) | `installmnmagent.sh`, `.ps1` | Builds mnms-host and mnms-agent in release mode; versions as pinned by those repos. The static `mnms-sockbridge` also needs the `x86_64-unknown-linux-gnu` target and static glibc (`libc6-dev`); not needed with `--sockbridge` / `-SockbridgeBin` |
 | OpenSSL 3.x | `verify-host-trust.sh`, `make-host-mtls.sh`, `installmnmagent.sh` | Ed25519 verification needs `pkeyutl -rawin` (3.x) |
 | python3 | `verify-host-trust.sh`, `make-host-mtls.sh embed`, `installmnmagent.sh` | Runs with `-I`; standard library only |
 | OpenSSH client (`ssh`, `scp`) | install scripts | Key-based auth; see below |
