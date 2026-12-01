@@ -81,6 +81,12 @@ cmd_install() {
   [ -f "$crt" ] || die "$crt not in the bundle (is it for '$name'?)"
   [ -f "$ca" ] || die "host-ca.crt not in the bundle"
   [ -f "$gw_file" ] || die "gateway.txt not in the bundle"
+  # Nothing damaged or swapped on the way (the checksums came in the same bundle: this catches
+  # a broken copy, not a forged bundle; the certificate checks below cover that part).
+  if [ -f "$bundle/SHA256SUMS" ]; then
+    if command -v sha256sum >/dev/null; then (cd "$bundle" && sha256sum -c --quiet SHA256SUMS) || die "bundle files do not match SHA256SUMS: ask DevOps to send it again"
+    else (cd "$bundle" && shasum -a 256 -c --quiet SHA256SUMS) || die "bundle files do not match SHA256SUMS: ask DevOps to send it again"; fi
+  fi
   local gateway; gateway="$(head -1 "$gw_file" | tr -d '[:space:]')"
   [[ "$gateway" =~ ^https://[A-Za-z0-9.:-]+$ ]] || die "gateway.txt: '$gateway' is not an https URL"
 
@@ -97,11 +103,16 @@ cmd_install() {
 
   # The binary: from the bundle if it has one for this platform, else an mnm already on PATH.
   install -d "$BIN_DIR"
-  if [ -f "$bundle/mnm-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m)" ]; then
-    install -m 0755 "$bundle/mnm-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m)" "$BIN_DIR/mnm"
-    say "installed $BIN_DIR/mnm"
+  # Release asset names: mnm-linux-x86_64, mnm-linux-aarch64, mnm-darwin-x86_64, mnm-darwin-arm64.
+  local platform; platform="$(uname -s | tr 'A-Z' 'a-z')-$(uname -m)"
+  if [ -f "$bundle/mnm-$platform" ]; then
+    install -m 0755 "$bundle/mnm-$platform" "$BIN_DIR/mnm"
+    # macOS marks files that came through a browser or chat app as quarantined and refuses to run
+    # an unsigned binary that carries the mark.
+    [ "$(uname -s)" = Darwin ] && xattr -d com.apple.quarantine "$BIN_DIR/mnm" 2>/dev/null || true
+    say "installed $BIN_DIR/mnm ($("$BIN_DIR/mnm" --version 2>/dev/null || echo "mnm-$platform"))"
   elif [ ! -x "$BIN_DIR/mnm" ]; then
-    die "the bundle has no mnm binary for $(uname -s)/$(uname -m); build it (mnms-cli: cargo build --release) and put it at $BIN_DIR/mnm"
+    die "the bundle has no mnm binary for $platform (ask DevOps for a bundle made from a release: fetch-mnm.sh)"
   fi
   local MNM="$BIN_DIR/mnm"
 

@@ -9,8 +9,8 @@ Setup is once per person, about 10 minutes, in two steps.
 
 ## For the operator
 
-You need Linux, macOS or Windows with **WSL** (Ubuntu): `mnm` does not run natively on Windows.
-On Windows, run everything below inside WSL.
+You need Linux, macOS (Intel or Apple silicon) or Windows with **WSL** (Ubuntu). On Windows, run
+everything below inside WSL: the setup script is bash.
 
 **Step 1: ask for access.** Pick your name (lowercase, e.g. `jane-doe`; it appears in the audit
 trail) and run:
@@ -24,7 +24,8 @@ certificate request for your tenant (`--tenant <tenant>`; default `scomm`). Send
 (`curl -s https://ifconfig.me`). Say what you need to do, so they can pick your role.
 
 **Step 2: install.** DevOps sends back a directory (no secrets in it): your certificate, the
-host's CA certificate, the gateway address and, for Linux/WSL, the `mnm` binary. Then:
+host's CA certificate, the gateway address and the `mnm` binary for each platform (the install
+picks yours). Then:
 
 ```bash
 bash mnm-operator.sh install --bundle ./operator-bundle-jane-doe
@@ -72,13 +73,18 @@ entrance carries the relay (mnms-agent `f7a7f83`, 2026-11-20).
 
 ## For DevOps
 
-From the build machine, where the Host CA lives (`~/mnms-keys/pki`):
+From the build machine, where the Host CA lives (`~/mnms-keys/pki`). First the released `mnm`
+for every platform (once per release; needs `gh auth login` or `GH_TOKEN` with read access to
+mnms-cli, which is private):
 
 ```bash
+./fetch-mnm.sh            # latest release -> ./mnm-v<version>/, checked against SHA256SUMS
 ./issue-operator-cert.sh --csr jane-doe.csr --pki ~/mnms-keys/pki \
-    --gateway https://203.0.113.10:9443 \
-    --mnm ~/mnms-release/mnms-cli/target/release/mnm      # optional, Linux/WSL binary
+    --gateway https://203.0.113.10:9443 --mnm ./mnm-v0.1.0
 ```
+
+`--mnm` also takes a single Linux x86_64 binary you built yourself (`cargo build --release`).
+How releases are cut: mnms-cli README, "Releases".
 
 `--tenant` (default `scomm`) must match the request; `--out` sets the bundle directory. It refuses
 a request whose subject is not exactly `CN=<name>,O=<tenant>`, a reserved name

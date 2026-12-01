@@ -4,7 +4,7 @@
 #
 #   issue-operator-cert.sh --csr <name>.csr --pki <dir with host-ca.crt + host-ca.key> \
 #       --gateway https://<control plane>:9443 [--tenant scomm] [--days 30] \
-#       [--mnm <linux x86_64 mnm binary>] [--out <bundle dir>]
+#       [--mnm <dir from fetch-mnm.sh | one Linux x86_64 mnm binary>] [--out <bundle dir>]
 #
 # Checks: the request's subject is exactly O=<tenant>,CN=<name> (the identity the gateway passes to
 # the API), the name is a plain id, the request's signature verifies. The certificate is a client
@@ -54,11 +54,17 @@ install -m 0644 "$PKI/host-ca.crt" "$OUT/host-ca.crt"
 printf '%s\n' "$GATEWAY" > "$OUT/gateway.txt"
 cp "$(dirname "$0")/mnm-operator.sh" "$OUT/" && chmod 0755 "$OUT/mnm-operator.sh"
 [ -f "$(dirname "$0")/README.md" ] && cp "$(dirname "$0")/README.md" "$OUT/"
-if [ -n "$MNM_BIN" ]; then
+if [ -d "$MNM_BIN" ]; then
+  # A release fetched with fetch-mnm.sh: every platform; the operator's install picks theirs.
+  found=0
+  for f in "$MNM_BIN"/mnm-*; do [ -f "$f" ] && install -m 0755 "$f" "$OUT/" && found=1; done
+  [ "$found" = 1 ] || die "--mnm $MNM_BIN has no mnm-<os>-<arch> files (fetch them with fetch-mnm.sh)"
+  [ -f "$MNM_BIN/BUILD-INFO.txt" ] && install -m 0644 "$MNM_BIN/BUILD-INFO.txt" "$OUT/"
+elif [ -n "$MNM_BIN" ]; then
   [ -x "$MNM_BIN" ] || die "--mnm $MNM_BIN is not an executable"
   install -m 0755 "$MNM_BIN" "$OUT/mnm-linux-x86_64"
 fi
-(cd "$OUT" && sha256sum ./* > SHA256SUMS)
+(cd "$OUT" && rm -f SHA256SUMS && sha256sum ./* > SHA256SUMS)   # never lists itself, also on a re-run
 
 end="$(openssl x509 -in "$OUT/$name.crt" -noout -enddate | cut -d= -f2)"
 echo "issued   $OUT/$name.crt  (CN=$name,O=$TENANT, client auth, until $end)"
