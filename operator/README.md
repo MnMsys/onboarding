@@ -5,8 +5,8 @@ roll back. What you may do comes from the **role** DevOps assigns to your name.
 
 ## Hosts where people sign in with SSO
 
-If DevOps gave you a gateway address and a fingerprint, that is all you need: put the `mnm` binary
-for your platform on your PATH (DevOps sends it), then:
+If DevOps gave you a gateway address and a fingerprint, follow [SSO-SETUP.md](SSO-SETUP.md) (step by
+step, for any OS). In short: put the `mnm` binary for your platform on your PATH (DevOps sends it), then:
 
 ```bash
 mnm host add https://<gateway>:9443 --fingerprint sha256:<fingerprint>
