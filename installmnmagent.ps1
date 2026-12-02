@@ -17,7 +17,7 @@
 #                  x86_64-unknown-linux-gnu; if that fails, the install goes on without the bridge
 #                  and says so.
 #
-# Checked before anything is built or installed (ADR-0027 §2b, §2c):
+# Checked before anything is built or installed (ADR-0027 sections 2b, 2c):
 #   - the host trust bundle, against the MnMs root key hardcoded in verify-host-trust.sh;
 #   - the host's shared mTLS certificate hardcoded below: issued by the hardcoded Host CA, still
 #     valid, and -MtlsKey is its private key (the key is never in this script);
@@ -28,7 +28,7 @@
 # in a directory only the SSH user can read; if any fails, nothing is installed.
 #
 # Auth is SSH key-based. No password is accepted as a parameter (visible in shell
-# history / process listings) — configure an SSH key or agent identity first.
+# history / process listings): configure an SSH key or agent identity first.
 
 param(
     [Parameter(Mandatory = $true)]
