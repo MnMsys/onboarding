@@ -1,9 +1,28 @@
 # Operator kit: using the `mnm` CLI
 
 `mnm` is how people work with MnMs: see machines and services, read logs, restart, roll out and
-roll back. Each person signs in with **their own client certificate**, issued by the host's CA;
-the control plane's entrance (port 9443) refuses anyone without one, and the API knows you by the
-certificate's name. What you may do comes from the **role** DevOps assigns to that name.
+roll back. What you may do comes from the **role** DevOps assigns to your name.
+
+## Hosts where people sign in with SSO
+
+If DevOps gave you a gateway address and a fingerprint, that is all you need: put the `mnm` binary
+for your platform on your PATH (DevOps sends it), then:
+
+```bash
+mnm host add https://<gateway>:9443 --fingerprint sha256:<fingerprint>
+mnm login        # open the address it prints in any browser, sign in with your company account
+mnm whoami
+```
+
+Your name in MnMs is your company email; tell DevOps it, so they can assign your role. The sign-in
+renews itself; `mnm logout` removes it. DevOps' side: mnms-deploy `docs/runbooks/sso-people.md`.
+
+## Hosts with client certificates
+
+The rest of this page is for hosts without SSO, and for machines, CI and break-glass access, which
+keep certificates. Each person signs in with **their own client certificate**, issued by the
+host's CA; the control plane's entrance (port 9443) refuses anyone without one, and the API knows
+you by the certificate's name.
 
 Setup is once per person, about 10 minutes, in two steps.
 
